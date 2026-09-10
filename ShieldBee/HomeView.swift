@@ -213,20 +213,6 @@ struct CategoryRow: View {
     }
 }
 
-// MARK: - Shared helpers
-
-/// Strips scheme and path, lowercases, and validates the input looks like a domain.
-fileprivate func parseDomain(_ input: String) -> String? {
-    var s = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    for scheme in ["https://", "http://"] {
-        if s.hasPrefix(scheme) { s = String(s.dropFirst(scheme.count)) }
-    }
-    if let slash = s.firstIndex(of: "/") { s = String(s[s.startIndex..<slash]) }
-    if let q = s.firstIndex(of: "?") { s = String(s[s.startIndex..<q]) }
-    guard !s.isEmpty, s.contains("."), !s.contains(" ") else { return nil }
-    return s
-}
-
 #Preview {
     HomeView()
 }

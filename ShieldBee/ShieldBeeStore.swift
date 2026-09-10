@@ -190,6 +190,9 @@ class ShieldBeeStore: ObservableObject {
 
     func addBlockedSite(domain: String) {
         // TODO: POST /sites
+        // Blocking a domain twice would show it twice in the list and change nothing about
+        // what is blocked. The category equivalent, addCustomDomain, refuses the same way.
+        guard !blockedSites.contains(where: { $0.domain == domain }) else { return }
         let site = BlockedSite(domain: domain)
         blockedSites.append(site)
         persist()
