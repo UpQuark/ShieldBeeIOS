@@ -8,7 +8,7 @@
 import Foundation
 import NetworkExtension
 
-class VPNManager: ObservableObject {
+class VPNManager: ObservableObject, VPNControlling {
     static let shared = VPNManager()
 
     @Published var isConnected = false
