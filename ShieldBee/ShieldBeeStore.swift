@@ -130,14 +130,28 @@ class ShieldBeeStore: ObservableObject {
     /// the same private fallback it always did), so existing data can be migrated out of it.
     private static let legacyAppGroupID = "group.shieldbee.ShieldBee"
 
-    private let defaults = UserDefaults(suiteName: ShieldBeeStore.appGroupID)!
+    private let defaults: UserDefaults
+    /// The store this instance migrates data out of on first run, if any. Nil means there is
+    /// nothing to migrate from.
+    private let legacyDefaults: UserDefaults?
     private let encoder  = JSONEncoder()
     private let decoder  = JSONDecoder()
 
-    private init() {
-        AppGroup.assertShared(defaults)
+    /// Both stores are passed in rather than looked up, so tests can hand over throwaway
+    /// `UserDefaults` and neither read nor write the real shared container. The app itself
+    /// goes through `.shared`.
+    init(defaults: UserDefaults, legacyDefaults: UserDefaults?) {
+        self.defaults = defaults
+        self.legacyDefaults = legacyDefaults
         migrateFromLegacyAppGroupIfNeeded()
         load()
+    }
+
+    private convenience init() {
+        let shared = UserDefaults(suiteName: ShieldBeeStore.appGroupID)!
+        AppGroup.assertShared(shared)
+        self.init(defaults: shared,
+                  legacyDefaults: UserDefaults(suiteName: ShieldBeeStore.legacyAppGroupID))
     }
 
     /// One-shot copy out of the pre-SHI-50 app group. Between the ShieldBug→ShieldBee rename
@@ -152,7 +166,7 @@ class ShieldBeeStore: ObservableObject {
         guard !defaults.bool(forKey: Keys.legacyGroupMigrated) else { return }
         defer { defaults.set(true, forKey: Keys.legacyGroupMigrated) }
 
-        guard let legacy = UserDefaults(suiteName: Self.legacyAppGroupID) else { return }
+        guard let legacy = legacyDefaults else { return }
 
         let dataKeys = [Keys.blockedSites, Keys.categories, Keys.schedules, Keys.preferences]
         guard dataKeys.contains(where: { legacy.data(forKey: $0) != nil }) else { return }
@@ -348,7 +362,9 @@ class ShieldBeeStore: ObservableObject {
         return try? decoder.decode(type, from: data)
     }
 
-    private enum Keys {
+    /// Not private: the unit tests assert against these exact keys, so that a rename
+    /// shows up as a failing test rather than as silently orphaned stored data.
+    enum Keys {
         static let blockedSites = "store.blockedSites"
         static let categories   = "store.categories"
         static let schedules    = "store.schedules"
