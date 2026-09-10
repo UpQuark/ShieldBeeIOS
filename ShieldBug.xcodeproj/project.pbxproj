@@ -65,6 +65,13 @@
 			);
 			target = 84F02F412DE833BD003F33C7 /* ShieldBee VPN Extension */;
 		};
+		84F02FA02DE79458003F33C7 /* Exceptions for "ShieldBee" folder in "ShieldBee VPN Extension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				DNSBlockingEngine.swift,
+			);
+			target = 84F02F412DE833BD003F33C7 /* ShieldBee VPN Extension */;
+		};
 		84F02F5B2DE79458003F33C7 /* Exceptions for "ShieldBee" folder in "ShieldBee" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
@@ -79,6 +86,7 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				84F02F5B2DE79458003F33C7 /* Exceptions for "ShieldBee" folder in "ShieldBee" target */,
+				84F02FA02DE79458003F33C7 /* Exceptions for "ShieldBee" folder in "ShieldBee VPN Extension" target */,
 			);
 			path = ShieldBee;
 			sourceTree = "<group>";
