@@ -26,6 +26,24 @@ xcodebuild \
 
 > `xcrun devicectl list devices` shows UDIDs for connected devices.
 
+## Testing
+
+```sh
+make test      # unit tests — fast, no simulator UI
+make test-ui   # UI tests — boots a simulator and drives the real app, slow
+```
+
+Both run against the shared **ShieldBee** scheme, which has the `ShieldBeeTests` and
+`ShieldBeeUITests` targets in its Test action.
+
+Override the simulator with `SIMULATOR_ID`:
+
+```sh
+make test SIMULATOR_ID=<SIMULATOR_UDID>
+```
+
+> `xcrun simctl list devices available` shows UDIDs for installed simulators.
+
 ## App Icons
 
 Icons are generated from a single source SVG using `rsvg-convert`:
