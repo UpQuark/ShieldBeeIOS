@@ -11,8 +11,10 @@ import Foundation
 /// The part of the app that switches the blocking VPN on and off. `ScheduleManager` talks
 /// to this rather than to `VPNManager` directly, so tests can watch what a schedule would
 /// have done to the connection without a VPN existing.
+@MainActor
 protocol VPNControlling: AnyObject {
-    var isConnected: Bool { get }
+    /// Whether blocking is meant to be on, even if the tunnel is momentarily down.
+    var isBlockingRequested: Bool { get }
     func connect()
     func disconnect()
 }
@@ -136,14 +138,18 @@ class ScheduleManager {
         guard !enabled.isEmpty else { return }
 
         if isActive(schedules: enabled, now: now, calendar: calendar) {
-            if !vpn.isConnected {
+            // Blocking that is wanted but momentarily down (say, just after a restart) is
+            // left for iOS to restore. Claiming it here would let the end of this window
+            // switch off blocking the user turned on by hand.
+            if !vpn.isBlockingRequested {
                 store.isScheduleControlled = true
                 vpn.connect()
             }
         } else {
             // Only tear down a connection this schedule itself brought up. A VPN the user
             // switched on by hand stays on when the window closes.
-            if vpn.isConnected && store.isScheduleControlled {
+            if vpn.isBlockingRequested && store.isScheduleControlled {
+                store.isScheduleControlled = false
                 vpn.disconnect()
             }
         }

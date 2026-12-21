@@ -163,6 +163,56 @@ struct ScheduleManagerTests {
         #expect(vpn.isConnected)
         #expect(vpn.disconnectCount == 0)
     }
+
+    // MARK: - Restarts (BEE-100)
+
+    /// The app is relaunched while a schedule's VPN is still running. The new instance has to
+    /// know the schedule started it, or blocking never ends.
+    @Test func aScheduleStillEndsItsBlockingAfterARelaunch() {
+        let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+        let vpn = FakeVPN()
+        let before = ShieldBeeStore(defaults: defaults, legacyDefaults: nil)
+        before.addSchedule(BlockSchedule(startHour: 9, endHour: 17, activeDays: [thursday]))
+        ScheduleManager(store: before, vpn: vpn).evaluate(now: at(12, 0), calendar: cal)
+
+        let after = ShieldBeeStore(defaults: defaults, legacyDefaults: nil)
+        ScheduleManager(store: after, vpn: vpn).evaluate(now: at(18, 0), calendar: cal)
+
+        #expect(vpn.disconnectCount == 1)
+        #expect(!after.isScheduleControlled)
+    }
+
+    /// Opening the app inside a window, before iOS has restored blocking the user turned on
+    /// by hand, must not hand that blocking to the schedule.
+    @Test func aScheduleDoesNotClaimManualBlockingThatIsStillReconnecting() {
+        let store = throwawayStore()
+        let vpn = FakeVPN()
+        store.addSchedule(BlockSchedule(startHour: 9, endHour: 17, activeDays: [thursday]))
+        vpn.connect()
+        vpn.drop()
+        let manager = ScheduleManager(store: store, vpn: vpn)
+
+        manager.evaluate(now: at(12, 0), calendar: cal)
+        manager.evaluate(now: at(18, 0), calendar: cal)
+
+        #expect(!store.isScheduleControlled)
+        #expect(vpn.disconnectCount == 0)
+    }
+
+    /// If the window closed while the phone was restarting, iOS must be told to stop
+    /// reconnecting even though the tunnel isn't up at that moment.
+    @Test func aClosedWindowEndsBlockingThatIsStillReconnecting() {
+        let store = throwawayStore()
+        let vpn = FakeVPN()
+        store.addSchedule(BlockSchedule(startHour: 9, endHour: 17, activeDays: [thursday]))
+        let manager = ScheduleManager(store: store, vpn: vpn)
+        manager.evaluate(now: at(12, 0), calendar: cal)
+        vpn.drop()
+
+        manager.evaluate(now: at(18, 0), calendar: cal)
+
+        #expect(vpn.disconnectCount == 1)
+    }
 }
 
 // MARK: - Helpers
@@ -170,11 +220,14 @@ struct ScheduleManagerTests {
 /// Stands in for the real VPN, recording what it was asked to do.
 private final class FakeVPN: VPNControlling {
     private(set) var isConnected = false
+    private(set) var isBlockingRequested = false
     private(set) var connectCount = 0
     private(set) var disconnectCount = 0
 
-    func connect() { connectCount += 1; isConnected = true }
-    func disconnect() { disconnectCount += 1; isConnected = false }
+    func connect() { connectCount += 1; isConnected = true; isBlockingRequested = true }
+    func disconnect() { disconnectCount += 1; isConnected = false; isBlockingRequested = false }
+    /// The tunnel is down but still wanted, as after a restart before iOS reconnects it.
+    func drop() { isConnected = false }
 }
 
 /// A store backed by a throwaway container, so schedules added here are not saved to the

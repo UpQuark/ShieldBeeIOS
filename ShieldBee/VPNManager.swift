@@ -8,69 +8,203 @@
 import Foundation
 import NetworkExtension
 
+@MainActor
 class VPNManager: ObservableObject, VPNControlling {
     static let shared = VPNManager()
 
-    @Published var isConnected = false
-    @Published var connectionStatus: NEVPNStatus = .invalid
+    /// Whether the tunnel is up right now.
+    @Published private(set) var isConnected = false
+    /// Whether blocking is meant to be on. Stays true while iOS is bringing the tunnel back
+    /// after a restart or a dropped connection, when `isConnected` is briefly false.
+    @Published private(set) var isBlockingRequested = false
+    @Published private(set) var connectionStatus: NEVPNStatus = .invalid
     @Published var errorMessage: String? = nil
 
     private var vpnManager: NETunnelProviderManager?
 
+    /// The last queued operation. Each one waits for the one before it, so a request made
+    /// during launch waits for the configuration to load, and a quick on/off lands in order.
+    private var lastOperation: Task<Void, Never>?
+
     /// Must match the entitled group — see ShieldBeeStore.appGroupID.
     private static let appGroupID = "group.shieldbug.ShieldBug"
+    private static let onDemandAdoptedKey = "vpn.onDemandAdopted"
 
     static var blockedURLs: [String] {
         UserDefaults(suiteName: appGroupID)?.stringArray(forKey: "blockedURLs") ?? []
     }
 
     private init() {
-        setupVPN()
         observeVPNStatus()
-    }
-    
-    private func setupVPN() {
-        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
-            guard let self = self else { return }
-
-            if let error = error {
-                print("Failed to load VPN preferences: \(error)")
-                DispatchQueue.main.async { self.errorMessage = "Load preferences failed: \(error.localizedDescription)" }
-            }
-
-            if let existing = managers?.first {
-                self.vpnManager = existing
-                DispatchQueue.main.async { self.updateConnectionStatus() }
-            } else {
-                // First launch — create config and trigger permission dialog
-                let manager = NETunnelProviderManager()
-                manager.localizedDescription = "ShieldBee VPN"
-                let proto = NETunnelProviderProtocol()
-                proto.providerBundleIdentifier = "shieldbee.ShieldBee.ShieldBee-VPN-Extension"
-                proto.serverAddress = "127.0.0.1"
-                manager.protocolConfiguration = proto
-                manager.isEnabled = true
-                manager.saveToPreferences { [weak self] saveError in
-                    guard let self = self else { return }
-                    if let saveError = saveError {
-                        print("Failed to request VPN permission: \(saveError)")
-                        DispatchQueue.main.async { self.errorMessage = "Save preferences failed: \(saveError.localizedDescription)" }
-                        return
-                    }
-                    self.vpnManager = manager
-                    DispatchQueue.main.async { self.updateConnectionStatus() }
-                }
-            }
+        enqueue {
+            await self.load(createIfMissing: true)
+            await self.adoptOnDemandIfNeeded()
         }
     }
-    
+
+    // MARK: - Requests
+
+    func connect() {
+        isBlockingRequested = true
+        enqueue { await self.startBlocking() }
+    }
+
+    func disconnect() {
+        isBlockingRequested = false
+        enqueue { await self.stopBlocking() }
+    }
+
+    func toggleVPN() {
+        // Any flip from the UI is a manual decision, so schedules stop owning this connection.
+        ShieldBeeStore.shared.isScheduleControlled = false
+        if isBlockingRequested { disconnect() } else { connect() }
+    }
+
+    func requestVPNPermission() {
+        enqueue { await self.load(createIfMissing: true) }
+    }
+
+    /// Re-reads the configuration, which the user can change in iOS Settings while the app
+    /// is suspended, and returns once every request made so far has finished.
+    func refresh() async {
+        enqueue {
+            await self.load(createIfMissing: false)
+            // iOS may have started the tunnel without the app, so hand it the current list.
+            self.sendBlockListToExtension()
+        }
+        await waitUntilIdle()
+    }
+
+    /// Returns once every request made so far has finished. Background work must wait for
+    /// this, or iOS can suspend the app before the change is saved.
+    func waitUntilIdle() async {
+        await lastOperation?.value
+    }
+
+    private func enqueue(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = lastOperation
+        lastOperation = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+    }
+
+    // MARK: - Configuration
+
+    /// Connect On Demand is what makes iOS bring the tunnel back by itself after a restart or
+    /// a dropped connection. While it is on, iOS also undoes a plain stop, so it has to be
+    /// switched off before blocking is deliberately ended.
+    static func setOnDemand(_ enabled: Bool, on manager: NETunnelProviderManager) {
+        if enabled {
+            let rule = NEOnDemandRuleConnect()
+            rule.interfaceTypeMatch = .any
+            manager.onDemandRules = [rule]
+        }
+        manager.isOnDemandEnabled = enabled
+    }
+
+    private static func makeProtocolConfiguration() -> NETunnelProviderProtocol {
+        let configuration = NETunnelProviderProtocol()
+        configuration.providerBundleIdentifier = "shieldbee.ShieldBee.ShieldBee-VPN-Extension"
+        configuration.serverAddress = "127.0.0.1" // Local VPN
+        configuration.providerConfiguration = ["blockedURLs": blockedURLs]
+        return configuration
+    }
+
+    private func load(createIfMissing: Bool) async {
+        do {
+            vpnManager = try await NETunnelProviderManager.loadAllFromPreferences().first
+        } catch {
+            report("Load preferences failed", error)
+            return
+        }
+
+        if vpnManager == nil && createIfMissing {
+            // First launch — saving a configuration triggers the permission dialog.
+            let manager = NETunnelProviderManager()
+            manager.localizedDescription = "ShieldBee VPN"
+            manager.protocolConfiguration = Self.makeProtocolConfiguration()
+            manager.isEnabled = true
+            do {
+                try await manager.saveToPreferences()
+                try await manager.loadFromPreferences()
+                vpnManager = manager
+            } catch {
+                report("Save preferences failed", error)
+            }
+        }
+        updateState()
+    }
+
+    /// Versions before BEE-100 started the tunnel without Connect On Demand. Switch it on
+    /// for a tunnel that is already running, so nobody has to turn blocking off and on again.
+    /// Happens once: after that, turning it off in iOS Settings is the user's choice.
+    private func adoptOnDemandIfNeeded() async {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Self.onDemandAdoptedKey),
+              let vpnManager, Self.isUp(vpnManager.connection.status) else { return }
+
+        Self.setOnDemand(true, on: vpnManager)
+        do {
+            try await vpnManager.saveToPreferences()
+            defaults.set(true, forKey: Self.onDemandAdoptedKey)
+        } catch {
+            report("Save config failed", error)
+            try? await vpnManager.loadFromPreferences()
+        }
+        updateState()
+    }
+
+    private func startBlocking() async {
+        defer { updateState() }
+        guard let vpnManager else { return }
+
+        vpnManager.protocolConfiguration = Self.makeProtocolConfiguration()
+        vpnManager.localizedDescription = "ShieldBee VPN"
+        vpnManager.isEnabled = true
+        Self.setOnDemand(true, on: vpnManager)
+
+        do {
+            try await vpnManager.saveToPreferences()
+            // A just-saved configuration can't be started until it is loaded back.
+            try await vpnManager.loadFromPreferences()
+        } catch {
+            report("Save config failed", error)
+            try? await vpnManager.loadFromPreferences()
+            return
+        }
+        UserDefaults.standard.set(true, forKey: Self.onDemandAdoptedKey)
+
+        do {
+            try vpnManager.connection.startVPNTunnel()
+        } catch {
+            report("Start tunnel failed", error)
+        }
+    }
+
+    private func stopBlocking() async {
+        defer { updateState() }
+        guard let vpnManager else { return }
+
+        Self.setOnDemand(false, on: vpnManager)
+        do {
+            try await vpnManager.saveToPreferences()
+        } catch {
+            report("Save config failed", error)
+            try? await vpnManager.loadFromPreferences()
+        }
+        vpnManager.connection.stopVPNTunnel()
+    }
+
+    // MARK: - State
+
     private func observeVPNStatus() {
         NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.updateConnectionStatus()
+            MainActor.assumeIsolated { self?.updateConnectionStatus() }
         }
 
         // Send updated block list to the running extension (no tunnel restart needed).
@@ -79,80 +213,35 @@ class VPNManager: ObservableObject, VPNControlling {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.sendBlockListToExtension()
+            MainActor.assumeIsolated { self?.sendBlockListToExtension() }
         }
     }
 
     private func sendBlockListToExtension() {
         guard let session = vpnManager?.connection as? NETunnelProviderSession,
-              vpnManager?.connection.status == .connected else { return }
+              session.status == .connected else { return }
         guard let data = try? JSONEncoder().encode(VPNManager.blockedURLs) else { return }
         try? session.sendProviderMessage(data) { _ in }
     }
-    
+
     private func updateConnectionStatus() {
-        guard let vpnManager = vpnManager else { return }
-        
-        connectionStatus = vpnManager.connection.status
-        isConnected = vpnManager.connection.status == .connected
-    }
-    
-    /// Main-actor isolated because it touches the store, and because its only caller is the
-    /// Setup tab's toggle, which is already on the main actor.
-    @MainActor
-    func toggleVPN() {
-        guard let vpnManager = vpnManager else { return }
-        // Any flip from the UI is a manual decision, so schedules stop owning this connection.
-        ShieldBeeStore.shared.isScheduleControlled = false
-        if vpnManager.connection.status == .connected { disconnect() }
-        else { connect() }
+        connectionStatus = vpnManager?.connection.status ?? .invalid
+        isConnected = connectionStatus == .connected
     }
 
-    func connect() { connectVPN() }
-    func disconnect() { disconnectVPN() }
-
-    private func connectVPN() {
-        guard let vpnManager = vpnManager else { return }
-        
-        // Configure the VPN
-        let protocolConfiguration = NETunnelProviderProtocol()
-        protocolConfiguration.providerBundleIdentifier = "shieldbee.ShieldBee.ShieldBee-VPN-Extension"
-        protocolConfiguration.serverAddress = "127.0.0.1" // Local VPN
-        
-        // Pass blocked URLs to the VPN extension
-        protocolConfiguration.providerConfiguration = [
-            "blockedURLs": VPNManager.blockedURLs
-        ]
-        
-        vpnManager.protocolConfiguration = protocolConfiguration
-        vpnManager.localizedDescription = "ShieldBee VPN"
-        vpnManager.isEnabled = true
-        
-        // Save the configuration
-        vpnManager.saveToPreferences { [weak self] error in
-            guard let self = self else { return }
-            if let error = error {
-                print("Failed to save VPN configuration: \(error)")
-                DispatchQueue.main.async { self.errorMessage = "Save config failed: \(error.localizedDescription)" }
-                return
-            }
-
-            // Start the VPN connection
-            do {
-                try vpnManager.connection.startVPNTunnel()
-            } catch {
-                print("Failed to start VPN: \(error)")
-                DispatchQueue.main.async { self.errorMessage = "Start tunnel failed: \(error.localizedDescription)" }
-            }
-        }
+    private func updateState() {
+        updateConnectionStatus()
+        let staysOn = vpnManager.map { $0.isEnabled && $0.isOnDemandEnabled } ?? false
+        isBlockingRequested = staysOn || Self.isUp(connectionStatus)
     }
-    
-    private func disconnectVPN() {
-        vpnManager?.connection.stopVPNTunnel()
+
+    private static func isUp(_ status: NEVPNStatus) -> Bool {
+        status == .connected || status == .connecting || status == .reasserting
     }
-    
-    func requestVPNPermission() {
-        setupVPN()
+
+    private func report(_ context: String, _ error: Error) {
+        print("\(context): \(error)")
+        errorMessage = "\(context): \(error.localizedDescription)"
     }
 }
 

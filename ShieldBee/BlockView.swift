@@ -67,7 +67,7 @@ struct BlockView: View {
                             .font(.headline)
                         Spacer()
                         Toggle("", isOn: Binding(
-                            get: { vpnManager.isConnected },
+                            get: { vpnManager.isBlockingRequested },
                             set: { newValue in
                                 if vpnManager.connectionStatus == .invalid {
                                     vpnManager.requestVPNPermission()
@@ -81,8 +81,9 @@ struct BlockView: View {
                             }
                         ))
                         .labelsHidden()
-                        .disabled(vpnManager.connectionStatus == .connecting
-                                  || vpnManager.connectionStatus == .disconnecting)
+                        // Usable while connecting: if the tunnel can't start, iOS keeps
+                        // retrying, and this switch is the way to stop it.
+                        .disabled(vpnManager.connectionStatus == .disconnecting)
                     }
                     .padding()
                     .background(

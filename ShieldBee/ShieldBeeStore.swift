@@ -119,8 +119,11 @@ class ShieldBeeStore: ObservableObject {
     @Published var blockCount: Int                   = 0
     @Published var isLoading: Bool                   = false
     /// True while the VPN connection was opened by a schedule rather than by the user.
-    /// Deliberately in-memory only: a manual connection should survive a relaunch as manual.
-    @Published var isScheduleControlled: Bool        = false
+    /// Saved, because the VPN outlives the app: a schedule must still be able to end the
+    /// blocking it started after a relaunch or a restart.
+    @Published var isScheduleControlled: Bool        = false {
+        didSet { defaults.set(isScheduleControlled, forKey: Keys.isScheduleControlled) }
+    }
 
     /// Must match `com.apple.security.application-groups` in both targets' entitlements and the
     /// provisioning profile. iOS does not error on an un-entitled group — it silently returns
@@ -331,6 +334,7 @@ class ShieldBeeStore: ObservableObject {
         schedules    = decode([BlockSchedule].self, forKey: Keys.schedules)  ?? []
         preferences  = decode(UserPreferences.self, forKey: Keys.preferences) ?? UserPreferences()
         blockCount   = defaults.integer(forKey: Keys.blockCount)
+        isScheduleControlled = defaults.bool(forKey: Keys.isScheduleControlled)
 
         // Migrate from the old flat-array format written directly by HomeView.
         // The old key "blockedURLs" held a [String]; new storage is store.blockedSites (JSON).
@@ -373,6 +377,7 @@ class ShieldBeeStore: ObservableObject {
         static let schedules    = "store.schedules"
         static let preferences  = "store.preferences"
         static let blockCount   = "store.blockCount"
+        static let isScheduleControlled = "store.isScheduleControlled"
         /// Versioned: the first cut of the migration preferred the stale shared-container data,
         /// so the key is bumped to let the corrected logic run once more.
         static let legacyGroupMigrated = "store.legacyAppGroupMigrated.v2"

@@ -29,7 +29,9 @@ struct ShieldBeeApp: App {
             task.expirationHandler = { task.setTaskCompleted(success: false) }
             Task { @MainActor in
                 Self.rescheduleBackgroundTask()
+                await VPNManager.shared.refresh()
                 ScheduleManager.shared.evaluate()
+                await VPNManager.shared.waitUntilIdle()
                 task.setTaskCompleted(success: true)
             }
         }
@@ -65,7 +67,10 @@ struct ShieldBeeApp: App {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
-                ScheduleManager.shared.evaluate()
+                Task { @MainActor in
+                    await VPNManager.shared.refresh()
+                    ScheduleManager.shared.evaluate()
+                }
                 triggerGuards()
             case .background:
                 Task { @MainActor in Self.rescheduleBackgroundTask() }
