@@ -86,6 +86,21 @@ struct SettingsView: View {
                     Text(lockFooter)
                 }
 
+                // MARK: When to lock
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { store.preferences.lockOnlyWhileBlocking },
+                        set: { setLockOnlyWhileBlocking($0) }
+                    )) {
+                        Label("Only While Blocking", systemImage: "shield.lefthalf.filled")
+                    }
+                    .disabled(!hasPIN && !store.preferences.deepBreathEnabled)
+                } header: {
+                    Text("When to Lock")
+                } footer: {
+                    Text("Skips Deep Breath and the app lock while VPN protection is off, so you can turn it back on quickly. Anyone using your phone can also change settings while it's off.")
+                }
+
                 // MARK: Appearance
                 Section("Appearance") {
                     Picker("Theme", selection: Binding(
@@ -177,7 +192,8 @@ struct SettingsView: View {
         guard hasPIN else {
             return "Require a \(lockNoun.lowercased()) when opening the app. Prevents impulsive changes even if someone else has your phone. A PIN is digits only; a password accepts any characters."
         }
-        let base = "A \(lockNoun.lowercased()) is required each time you open the app."
+        let condition = store.preferences.lockOnlyWhileBlocking ? " while protection is on" : ""
+        let base = "A \(lockNoun.lowercased()) is required each time you open the app\(condition)."
         guard BiometricAuth.isAvailable else { return base }
         return store.preferences.biometricUnlockEnabled
             ? "\(base) \(BiometricAuth.displayName) can be used instead."
@@ -208,6 +224,12 @@ struct SettingsView: View {
             p.lockType = type
             store.updatePreferences(p)
         }
+    }
+
+    private func setLockOnlyWhileBlocking(_ enabled: Bool) {
+        var p = store.preferences
+        p.lockOnlyWhileBlocking = enabled
+        store.updatePreferences(p)
     }
 
     private func setBreath(enabled: Bool) {

@@ -20,6 +20,13 @@ class VPNManager: ObservableObject, VPNControlling {
     @Published private(set) var connectionStatus: NEVPNStatus = .invalid
     @Published var errorMessage: String? = nil
 
+    /// False until the saved configuration has been read, and whenever reading it fails.
+    private var isStateKnown = false
+
+    /// For the app lock: an unreadable state counts as blocking, so that a failure can't be
+    /// used to get past the lock.
+    var mayBeBlocking: Bool { isBlockingRequested || !isStateKnown }
+
     private var vpnManager: NETunnelProviderManager?
 
     /// The last queued operation. Each one waits for the one before it, so a request made
@@ -114,7 +121,9 @@ class VPNManager: ObservableObject, VPNControlling {
     private func load(createIfMissing: Bool) async {
         do {
             vpnManager = try await NETunnelProviderManager.loadAllFromPreferences().first
+            isStateKnown = true
         } catch {
+            isStateKnown = false
             report("Load preferences failed", error)
             return
         }

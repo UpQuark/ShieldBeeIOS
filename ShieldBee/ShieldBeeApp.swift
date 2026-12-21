@@ -15,6 +15,8 @@ struct ShieldBeeApp: App {
 
     @State private var showDeepBreath = false
     @State private var showPIN = false
+    /// Covers the app while it finds out whether blocking is on, and so whether to lock.
+    @State private var checkingBlocking = false
     /// Timestamp of the last time the user successfully passed all guards.
     /// Guards are skipped if the app re-foregrounds within 60 seconds (brief app switch).
     @State private var lastUnlockedAt: Date? = nil
@@ -59,6 +61,10 @@ struct ShieldBeeApp: App {
                             lastUnlockedAt = Date()
                         }
                         .transition(.opacity)
+                    } else if checkingBlocking {
+                        Color(.systemBackground)
+                            .ignoresSafeArea()
+                            .transition(.identity)
                     }
                 }
                 .animation(.easeInOut(duration: 0.25), value: showDeepBreath)
@@ -67,11 +73,22 @@ struct ShieldBeeApp: App {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
+                // Whether blocking is on is only known once the VPN configuration has been
+                // read and schedules applied. When the lock depends on it, wait for that.
+                let guardsDependOnBlocking = store.preferences.lockOnlyWhileBlocking
+                if guardsDependOnBlocking {
+                    checkingBlocking = guardsDue
+                } else {
+                    triggerGuards()
+                }
                 Task { @MainActor in
                     await VPNManager.shared.refresh()
                     ScheduleManager.shared.evaluate()
+                    if guardsDependOnBlocking {
+                        triggerGuards()
+                        checkingBlocking = false
+                    }
                 }
-                triggerGuards()
             case .background:
                 Task { @MainActor in Self.rescheduleBackgroundTask() }
             default:
@@ -82,14 +99,25 @@ struct ShieldBeeApp: App {
 
     // MARK: - Guards
 
-    private func triggerGuards() {
+    private var breathActive: Bool {
+        store.preferences.deepBreathEnabled && store.preferences.deepBreathDuration > 0
+    }
+
+    /// Whether a guard is set up and the last unlock is too old to count.
+    private var guardsDue: Bool {
         // Skip within 60-second grace window (e.g. brief switch to another app)
-        if let last = lastUnlockedAt, Date().timeIntervalSince(last) < 60 { return }
+        if let last = lastUnlockedAt, Date().timeIntervalSince(last) < 60 { return false }
+        return breathActive || KeychainManager.hasPin
+    }
 
-        let breathActive = store.preferences.deepBreathEnabled && store.preferences.deepBreathDuration > 0
-        let pinActive    = KeychainManager.hasPin
-
-        guard breathActive || pinActive else { return }
+    private func triggerGuards() {
+        guard store.preferences.requiresGuards(whileBlocking: VPNManager.shared.mayBeBlocking) else {
+            // Blocking may have gone off since a guard was put up.
+            showDeepBreath = false
+            showPIN = false
+            return
+        }
+        guard guardsDue else { return }
 
         if breathActive {
             showDeepBreath = true   // PIN follows after Deep Breath completes

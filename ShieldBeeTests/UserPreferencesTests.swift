@@ -27,5 +27,33 @@ struct UserPreferencesTests {
         #expect(prefs.masterBlockingEnabled == defaults.masterBlockingEnabled)
         #expect(prefs.lockType == defaults.lockType)
         #expect(prefs.biometricUnlockEnabled == defaults.biometricUnlockEnabled)
+        #expect(prefs.lockOnlyWhileBlocking == defaults.lockOnlyWhileBlocking)
+    }
+
+    // MARK: - Locking only while blocking (BEE-101)
+
+    @Test func byDefaultTheAppLocksWhetherOrNotBlockingIsOn() {
+        let prefs = UserPreferences()
+
+        #expect(prefs.requiresGuards(whileBlocking: true))
+        #expect(prefs.requiresGuards(whileBlocking: false))
+    }
+
+    @Test func lockingOnlyWhileBlockingSkipsTheLockWhenBlockingIsOff() {
+        var prefs = UserPreferences()
+        prefs.lockOnlyWhileBlocking = true
+
+        #expect(prefs.requiresGuards(whileBlocking: true))
+        #expect(!prefs.requiresGuards(whileBlocking: false))
+    }
+
+    @Test func theLockSettingIsSaved() throws {
+        var prefs = UserPreferences()
+        prefs.lockOnlyWhileBlocking = true
+
+        let restored = try JSONDecoder().decode(UserPreferences.self,
+                                                from: JSONEncoder().encode(prefs))
+
+        #expect(restored.lockOnlyWhileBlocking)
     }
 }

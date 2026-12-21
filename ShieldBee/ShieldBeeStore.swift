@@ -85,8 +85,16 @@ struct UserPreferences: Codable {
     var lockType: LockType      = .pin
     /// Off by default: the lock exists to add friction, and a glance at the phone removes it.
     var biometricUnlockEnabled: Bool = false
+    /// When on, the breathing pause and the app lock are skipped while blocking is off, so
+    /// that turning it back on is quick.
+    var lockOnlyWhileBlocking: Bool = false
 
     init() {}
+
+    /// Whether opening the app should be guarded at all, given whether blocking is on.
+    func requiresGuards(whileBlocking blocking: Bool) -> Bool {
+        blocking || !lockOnlyWhileBlocking
+    }
 
     /// Decoded field-by-field with `decodeIfPresent` rather than relying on the synthesized
     /// initialiser. The synthesized one throws when a key is missing, which for stored
@@ -102,6 +110,7 @@ struct UserPreferences: Codable {
         masterBlockingEnabled = try c.decodeIfPresent(Bool.self,     forKey: .masterBlockingEnabled) ?? d.masterBlockingEnabled
         lockType              = try c.decodeIfPresent(LockType.self, forKey: .lockType)           ?? d.lockType
         biometricUnlockEnabled = try c.decodeIfPresent(Bool.self,    forKey: .biometricUnlockEnabled) ?? d.biometricUnlockEnabled
+        lockOnlyWhileBlocking = try c.decodeIfPresent(Bool.self,     forKey: .lockOnlyWhileBlocking) ?? d.lockOnlyWhileBlocking
     }
 }
 
