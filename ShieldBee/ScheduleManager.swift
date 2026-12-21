@@ -113,9 +113,11 @@ class ScheduleManager {
         let action = event.kind == .start ? "Starts" : "Ends"
         let timeStr = timeFmt.string(from: event.date)
 
-        if cal.isDateInToday(event.date) {
+        // Relative to `now`, not the device clock, so the label agrees with the event it names.
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: now)
+        if cal.isDate(event.date, inSameDayAs: now) {
             return "\(action) today at \(timeStr)"
-        } else if cal.isDateInTomorrow(event.date) {
+        } else if let tomorrow, cal.isDate(event.date, inSameDayAs: tomorrow) {
             return "\(action) tomorrow at \(timeStr)"
         } else {
             let dayFmt = DateFormatter()
